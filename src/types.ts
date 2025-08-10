@@ -257,6 +257,36 @@ export const ClientCapabilitiesSchema = z
         })
         .passthrough(),
     ),
+    /**
+     * Present if the client supports additional tool capabilities.
+     */
+    tools: z.optional(
+      z
+        .object({
+          /**
+           * Present if the client supports executing tool chains.
+           */
+          chain: z.optional(
+            z
+              .object({
+                /**
+                 * Whether chained tool calls are supported.
+                 */
+                supported: z.boolean(),
+                /**
+                 * The reference syntax used for argument mapping.
+                 */
+                refSyntax: z.string(),
+                /**
+                 * Version of the chain capability implemented by the client.
+                 */
+                version: z.string(),
+              })
+              .passthrough(),
+          ),
+        })
+        .passthrough(),
+    ),
   })
   .passthrough();
 
@@ -800,6 +830,52 @@ export const ResourceLinkSchema = ResourceSchema.extend({
 });
 
 /**
+ * A reference to a value produced by a prior step in a tool chain.
+ */
+export const StepRefSchema = z
+  .object({
+    $ref: z.string(),
+    required: z.optional(z.boolean()),
+    default: z.optional(z.unknown()),
+  })
+  .passthrough();
+
+const JsonValueWithRefsSchema: ZodTypeAny = z.lazy(() =>
+  z.union([
+    z.null(),
+    z.boolean(),
+    z.number(),
+    z.string(),
+    z.array(JsonValueWithRefsSchema),
+    StepRefSchema,
+    z.record(JsonValueWithRefsSchema),
+  ]),
+);
+
+/**
+ * A single step within a tool chain.
+ */
+export const ChainStepSchema = z
+  .object({
+    name: z.string(),
+    arguments: z.optional(JsonValueWithRefsSchema),
+    title: z.optional(z.string()),
+    description: z.optional(z.string()),
+  })
+  .passthrough();
+
+/**
+ * A content block describing a sequence of tool calls to execute.
+ */
+export const ChainContentSchema = z
+  .object({
+    type: z.literal("chain"),
+    steps: z.array(ChainStepSchema).min(1),
+    onFailure: z.optional(z.enum(["abort"])),
+  })
+  .passthrough();
+
+/**
  * A content block that can be used in prompts and tool results.
  */
 export const ContentBlockSchema = z.union([
@@ -808,6 +884,7 @@ export const ContentBlockSchema = z.union([
   AudioContentSchema,
   ResourceLinkSchema,
   EmbeddedResourceSchema,
+  ChainContentSchema,
 ]);
 
 /**
@@ -1584,6 +1661,9 @@ export type ImageContent = Infer<typeof ImageContentSchema>;
 export type AudioContent = Infer<typeof AudioContentSchema>;
 export type EmbeddedResource = Infer<typeof EmbeddedResourceSchema>;
 export type ResourceLink = Infer<typeof ResourceLinkSchema>;
+export type StepRef = Infer<typeof StepRefSchema>;
+export type ChainStep = Infer<typeof ChainStepSchema>;
+export type ChainContent = Infer<typeof ChainContentSchema>;
 export type ContentBlock = Infer<typeof ContentBlockSchema>;
 export type PromptMessage = Infer<typeof PromptMessageSchema>;
 export type GetPromptResult = Infer<typeof GetPromptResultSchema>;

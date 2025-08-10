@@ -5,7 +5,9 @@ import {
     ContentBlockSchema,
     PromptMessageSchema,
     CallToolResultSchema,
-    CompleteRequestSchema
+    CompleteRequestSchema,
+    ClientCapabilitiesSchema,
+    ChainContentSchema,
 } from "./types.js";
 
 describe("Types", () => {
@@ -21,6 +23,22 @@ describe("Types", () => {
         expect(SUPPORTED_PROTOCOL_VERSIONS).toContain("2024-11-05");
         expect(SUPPORTED_PROTOCOL_VERSIONS).toContain("2024-10-07");
         expect(SUPPORTED_PROTOCOL_VERSIONS).toContain("2025-03-26");
+    });
+
+    describe("ClientCapabilities", () => {
+        test("should validate tools chain capability", () => {
+            const caps = {
+                tools: {
+                    chain: {
+                        supported: true,
+                        refSyntax: "json-pointer",
+                        version: "1.0"
+                    }
+                }
+            };
+            const result = ClientCapabilitiesSchema.safeParse(caps);
+            expect(result.success).toBe(true);
+        });
     });
 
     describe("ResourceLink", () => {
@@ -155,6 +173,28 @@ describe("Types", () => {
             expect(result.success).toBe(true);
             if (result.success) {
                 expect(result.data.type).toBe("resource");
+            }
+        });
+    });
+
+    describe("ChainContent", () => {
+        test("should validate chain content", () => {
+            const chainContent = {
+                type: "chain",
+                steps: [
+                    {
+                        name: "first",
+                        arguments: { foo: "bar" },
+                        title: "First step",
+                    }
+                ],
+                onFailure: "abort",
+            };
+
+            const result = ChainContentSchema.safeParse(chainContent);
+            expect(result.success).toBe(true);
+            if (result.success) {
+                expect(result.data.type).toBe("chain");
             }
         });
     });

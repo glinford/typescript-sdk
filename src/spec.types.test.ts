@@ -291,7 +291,6 @@ function checkCallToolResult(
   spec: SpecTypes.CallToolResult
 ) {
   sdk = spec;
-  spec = sdk;
 }
 function checkCallToolRequest(
   sdk: SDKTypes.CallToolRequest,
@@ -529,14 +528,12 @@ function checkPromptMessage(
   spec: SpecTypes.PromptMessage
 ) {
   sdk = spec;
-  spec = sdk;
 }
 function checkGetPromptResult(
   sdk: RemovePassthrough<SDKTypes.GetPromptResult>,
   spec: SpecTypes.GetPromptResult
 ) {
   sdk = spec;
-  spec = sdk;
 }
 function checkBooleanSchema(
   sdk: RemovePassthrough<SDKTypes.BooleanSchema>,

@@ -8,6 +8,7 @@ import { Transport } from "../shared/transport.js";
 import {
   CallToolRequest,
   CallToolResultSchema,
+  CallToolResult,
   ClientCapabilities,
   ClientNotification,
   ClientRequest,
@@ -42,6 +43,7 @@ import {
   Tool,
   ErrorCode,
   McpError,
+  ChainContent,
 } from "../types.js";
 import Ajv from "ajv";
 import type { ValidateFunction } from "ajv";
@@ -92,6 +94,8 @@ export class Client<
   private _capabilities: ClientCapabilities;
   private _instructions?: string;
   private _cachedToolOutputValidators: Map<string, ValidateFunction> = new Map();
+  private _cachedToolInputValidators: Map<string, ValidateFunction> = new Map();
+  private _cachedTools: Map<string, Tool> = new Map();
   private _ajv: InstanceType<typeof Ajv>;
 
   /**
@@ -477,15 +481,166 @@ export class Client<
     return result;
   }
 
-  private cacheToolOutputSchemas(tools: Tool[]) {
+  async executeChain(
+    content: ChainContent,
+    options?: RequestOptions,
+  ): Promise<CallToolResult | undefined> {
+    if (this._cachedTools.size === 0) {
+      await this.listTools(undefined, options);
+    }
+
+    const structuredResults: any[] = [];
+    let lastResult: CallToolResult | undefined;
+
+    for (let i = 0; i < content.steps.length; i++) {
+      const step = content.steps[i];
+      const tool = this._cachedTools.get(step.name);
+      if (!tool || !tool.inputSchema) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `Unknown tool or missing input schema for step ${i}: ${step.name}`,
+        );
+      }
+
+      const inputValidator = this.getToolInputValidator(step.name);
+      const resolvedArgs = step.arguments
+        ? this.resolveRefs(step.arguments, structuredResults)
+        : undefined;
+
+      if (inputValidator) {
+        const isValid = inputValidator(resolvedArgs ?? {});
+        if (!isValid) {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `Arguments for step ${i} do not match the tool's input schema: ${this._ajv.errorsText(inputValidator.errors)}`,
+          );
+        }
+      }
+
+      const callParams: any = { name: step.name };
+      if (
+        resolvedArgs !== undefined &&
+        (!(typeof resolvedArgs === "object") || Object.keys(resolvedArgs).length > 0)
+      ) {
+        callParams.arguments = resolvedArgs;
+      }
+
+      const result = (await this.callTool(
+        callParams,
+        CallToolResultSchema,
+        options,
+      )) as CallToolResult;
+
+      if (result.isError) {
+        throw new McpError(
+          ErrorCode.InternalError,
+          `Tool ${step.name} failed`,
+        );
+      }
+
+      structuredResults.push(result.structuredContent);
+      lastResult = result;
+    }
+
+    return lastResult;
+  }
+
+  private resolveRefs(value: unknown, results: any[]): any {
+    if (Array.isArray(value)) {
+      return value
+        .map((v) => this.resolveRefs(v, results))
+        .filter((v) => v !== undefined);
+    }
+
+    if (value && typeof value === "object") {
+      const refObj = value as { [key: string]: any };
+      if ("$ref" in refObj) {
+        const required = refObj.required !== false;
+        const defaultVal = refObj.default;
+        const ref: string = refObj.$ref;
+        const match = /^step:(\d+)#(.*)$/.exec(ref);
+        if (!match) {
+          if (required) {
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              `Invalid $ref: ${ref}`,
+            );
+          }
+          return defaultVal;
+        }
+        const idx = Number(match[1]);
+        const pointer = match[2] ? `/${match[2].replace(/^\//, "")}` : "";
+
+        if (idx >= results.length || results[idx] === undefined) {
+          if (required) {
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              `Unresolved $ref: ${ref}`,
+            );
+          }
+          return defaultVal;
+        }
+        try {
+          return this.resolveJsonPointer(results[idx], pointer);
+        } catch {
+          if (required) {
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              `Unresolved $ref: ${ref}`,
+            );
+          }
+          return defaultVal;
+        }
+      }
+
+      const out: any = {};
+      for (const [k, v] of Object.entries(refObj)) {
+        const resolved = this.resolveRefs(v, results);
+        if (resolved !== undefined) {
+          out[k] = resolved;
+        }
+      }
+      return out;
+    }
+
+    return value;
+  }
+
+  private resolveJsonPointer(obj: any, pointer: string): any {
+    if (!pointer || pointer === "#" || pointer === "/") {
+      return obj;
+    }
+    const parts = pointer.split("/").slice(1).map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~"));
+    let current = obj;
+    for (const part of parts) {
+      if (current && typeof current === "object" && part in current) {
+        current = current[part];
+      } else {
+        throw new Error("Pointer not found");
+      }
+    }
+    return current;
+  }
+
+  private cacheToolSchemas(tools: Tool[]) {
     this._cachedToolOutputValidators.clear();
+    this._cachedToolInputValidators.clear();
+    this._cachedTools.clear();
 
     for (const tool of tools) {
-      // If the tool has an outputSchema, create and cache the Ajv validator
+      this._cachedTools.set(tool.name, tool);
       if (tool.outputSchema) {
         try {
           const validator = this._ajv.compile(tool.outputSchema);
           this._cachedToolOutputValidators.set(tool.name, validator);
+        } catch {
+          // Ignore schema compilation errors
+        }
+      }
+      if (tool.inputSchema) {
+        try {
+          const validator = this._ajv.compile(tool.inputSchema);
+          this._cachedToolInputValidators.set(tool.name, validator);
         } catch {
           // Ignore schema compilation errors
         }
@@ -495,6 +650,10 @@ export class Client<
 
   private getToolOutputValidator(toolName: string): ValidateFunction | undefined {
     return this._cachedToolOutputValidators.get(toolName);
+  }
+
+  private getToolInputValidator(toolName: string): ValidateFunction | undefined {
+    return this._cachedToolInputValidators.get(toolName);
   }
 
   async listTools(
@@ -508,7 +667,7 @@ export class Client<
     );
 
     // Cache the tools and their output schemas for future validation
-    this.cacheToolOutputSchemas(result.tools);
+    this.cacheToolSchemas(result.tools);
 
     return result;
   }

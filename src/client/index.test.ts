@@ -17,6 +17,7 @@ import {
   ElicitRequestSchema,
   ListRootsRequestSchema,
   ErrorCode,
+  ChainContent,
 } from "../types.js";
 import { Transport } from "../shared/transport.js";
 import { Server } from "../server/index.js";
@@ -1297,6 +1298,92 @@ describe('outputSchema validation', () => {
     await expect(client.callTool({ name: 'strict-tool' })).rejects.toThrow(
       /Structured content does not match the tool's output schema/
     );
+  });
+
+  test('should execute tool chain with $ref', async () => {
+    const server = new Server(
+      { name: 'test-server', version: '1.0.0' },
+      { capabilities: { tools: {} } }
+    );
+
+    server.setRequestHandler(InitializeRequestSchema, async (request) => ({
+      protocolVersion: request.params.protocolVersion,
+      capabilities: {},
+      serverInfo: { name: 'test-server', version: '1.0.0' },
+    }));
+
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [
+        {
+          name: 'getListOfCities',
+          description: 'list cities',
+          inputSchema: {
+            type: 'object',
+            properties: { country: { type: 'string' } },
+            required: ['country'],
+            additionalProperties: false,
+          },
+          outputSchema: {
+            type: 'object',
+            additionalProperties: { type: 'number' },
+          },
+        },
+        {
+          name: 'getWeatherForId',
+          description: 'weather',
+          inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'number' } },
+            required: ['id'],
+            additionalProperties: false,
+          },
+          outputSchema: {
+            type: 'object',
+            properties: {
+              temperature: { type: 'number' },
+              condition: { type: 'string' },
+              id: { type: 'number' },
+            },
+            required: ['temperature','condition','id'],
+            additionalProperties: false,
+          },
+        },
+      ],
+    }));
+
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      if (request.params.name === 'getListOfCities') {
+        return { structuredContent: { Paris: 123 } };
+      }
+      if (request.params.name === 'getWeatherForId') {
+        const id = (request.params.arguments as any).id;
+        return { structuredContent: { temperature: 18, condition: 'Cloudy', id } };
+      }
+      throw new Error('Unknown tool');
+    });
+
+    const client = new Client(
+      { name: 'test-client', version: '1.0.0' },
+      { capabilities: { tools: { chain: { supported: true, refSyntax: 'json-pointer', version: '1.0' } } } }
+    );
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([
+      client.connect(clientTransport),
+      server.connect(serverTransport),
+    ]);
+
+    const chain: ChainContent = {
+      type: 'chain',
+      steps: [
+        { name: 'getListOfCities', arguments: { country: 'France' } },
+        { name: 'getWeatherForId', arguments: { id: { $ref: 'step:0#/Paris' } } },
+      ],
+    };
+
+    const result = await client.executeChain(chain);
+    expect(result?.structuredContent).toEqual({ temperature: 18, condition: 'Cloudy', id: 123 });
   });
 
 
